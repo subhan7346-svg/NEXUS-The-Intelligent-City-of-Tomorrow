@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { cityApi } from '../services/api';
+import { cityApi, isStandaloneMode } from '../services/api';
+import { localTwin } from '../services/localTwin';
 import {
   AiChatMessage,
   BuildingCategory,
@@ -96,6 +97,7 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [preferences, setPreferences] = useState<UserPreferences>(loadPreferences);
   const [aiLoading, setAiLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [standalone, setStandalone] = useState(false);
   const [chatMessages, setChatMessages] = useState<AiChatMessage[]>([
     {
       id: 'ai-welcome',
@@ -130,8 +132,9 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setError(null);
       const data = await cityApi.getState();
       setCityState(data);
+      setStandalone(isStandaloneMode());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to connect to NEXUS simulation server');
+      setError(err instanceof Error ? err.message : 'Unable to initialize NEXUS simulation');
     } finally {
       setLoading(false);
     }
@@ -142,11 +145,20 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [fetchInitialState]);
 
   useEffect(() => {
+    if (loading) return;
+
+    if (standalone || isStandaloneMode()) {
+      const interval = window.setInterval(() => {
+        setCityState(localTwin.step());
+      }, 2000);
+      return () => clearInterval(interval);
+    }
+
     let reconnectTimer: number | null = null;
     let unmounted = false;
 
     const connectWs = () => {
-      if (unmounted) return;
+      if (unmounted || isStandaloneMode()) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
@@ -163,7 +175,7 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       ws.onclose = () => {
-        if (!unmounted) {
+        if (!unmounted && !isStandaloneMode()) {
           reconnectTimer = window.setTimeout(connectWs, 3000);
         }
       };
@@ -175,7 +187,7 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, []);
+  }, [loading, standalone]);
 
   const updatePreferences = useCallback((patch: Partial<UserPreferences>) => {
     setPreferences((prev) => {
@@ -267,43 +279,40 @@ export const CityProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [runAction]
   );
 
-  const sendAiMessage = useCallback(
-    async (text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed) return;
-      const userMsg: AiChatMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        content: trimmed,
+  const sendAiMessage = useCallback(async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const userMsg: AiChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      content: trimmed,
+      timestamp: new Date().toISOString(),
+    };
+    setChatMessages((prev) => [...prev, userMsg]);
+    setAiLoading(true);
+    try {
+      const res = await cityApi.askAi(trimmed);
+      const aiMsg: AiChatMessage = {
+        id: `a-${Date.now()}`,
+        role: 'assistant',
+        content: res.reply,
+        source: res.source,
+        recommendations: res.recommendations,
         timestamp: new Date().toISOString(),
       };
-      setChatMessages((prev) => [...prev, userMsg]);
-      setAiLoading(true);
-      try {
-        const res = await cityApi.askAi(trimmed);
-        const aiMsg: AiChatMessage = {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          content: res.reply,
-          source: res.source,
-          recommendations: res.recommendations,
-          timestamp: new Date().toISOString(),
-        };
-        setChatMessages((prev) => [...prev, aiMsg]);
-      } catch (err) {
-        const errMsg: AiChatMessage = {
-          id: `e-${Date.now()}`,
-          role: 'assistant',
-          content: err instanceof Error ? err.message : 'Unable to reach NEXUS AI service.',
-          timestamp: new Date().toISOString(),
-        };
-        setChatMessages((prev) => [...prev, errMsg]);
-      } finally {
-        setAiLoading(false);
-      }
-    },
-    []
-  );
+      setChatMessages((prev) => [...prev, aiMsg]);
+    } catch (err) {
+      const errMsg: AiChatMessage = {
+        id: `e-${Date.now()}`,
+        role: 'assistant',
+        content: err instanceof Error ? err.message : 'Unable to reach NEXUS AI service.',
+        timestamp: new Date().toISOString(),
+      };
+      setChatMessages((prev) => [...prev, errMsg]);
+    } finally {
+      setAiLoading(false);
+    }
+  }, []);
 
   return (
     <CityContext.Provider
