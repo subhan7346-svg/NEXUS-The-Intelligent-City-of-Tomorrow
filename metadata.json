@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS — The Intelligent City of Tomorrow",
+  "description": "One City. Infinite Intelligence. An immersive 3D smart-city digital twin simulation platform combining real-time 3D visualization, AI traffic and energy orchestration, environmental telemetry, and urban development.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
